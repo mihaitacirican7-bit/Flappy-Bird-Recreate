@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>The Bird: Fixed Leave Button</title>
+    <style>
+        body { margin: 0; background: #111; display: flex; justify-content: center; align-items: center; height: 100vh; overflow: hidden; touch-action: manipulation; }
+        /* This container keeps everything stuck inside the game box */
+        #game-container { position: relative; width: 400px; height: 600px; border: 4px solid #333; border-radius: 15px; overflow: hidden; }
+        canvas { background: #87CEEB; cursor: pointer; width: 100%; height: 100%; }
+        
+        .ui { position: absolute; top: 10px; text-align: center; font-family: 'Arial', sans-serif; pointer-events: none; z-index: 10; width: 100%; }
+        .hi-score { color: #FFD700; font-size: 20px; text-shadow: 1px 1px 0 #000; margin: 0; font-weight: bold; }
+        .score { color: white; font-size: 45px; text-shadow: 2px 2px 0 #000; margin: -5px 0 0 0; }
+        
+        /* Smaller button placed in the top right as requested */
+        #leaveBtn { 
+            position: absolute; top: 10px; right: 10px; padding: 6px 12px;
+            background: rgba(0, 0, 0, 0.4); color: white; border: 1.5px solid white;
+            border-radius: 6px; font-family: Arial; font-weight: bold; cursor: pointer;
+            display: none; z-index: 30; font-size: 12px;
+        }
+    </style>
+</head>
+<body>
+    <div id="game-container">
+        <button id="leaveBtn" onclick="quitLevel()">LEAVE</button>
+        <div class="ui">
+            <p class="hi-score" id="hiScore">BEST: 0</p>
+            <p class="score" id="score">0</p>
+        </div>
+        <canvas id="game" width="400" height="600"></canvas>
+    </div>
+
+<script>
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+const scoreEl = document.getElementById("score");
+const hiScoreEl = document.getElementById("hiScore");
+const leaveBtn = document.getElementById("leaveBtn");
+const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+
+const modes = [
+    { name: "EASY", pipeSpeed: 1.2, gap: 240, fall: 0.8 },
+    { name: "HARD", pipeSpeed: 3.5, gap: 160, fall: 1.4 },
+    { name: "IMPOSSIBLE", pipeSpeed: 6.0, gap: 130, fall: 2.0 },
+    { name: "GOD MODE", pipeSpeed: 9.0, gap: 110, fall: 2.5 }
+];
+
+let currentModeIdx = 0;
+let isOwner = false; 
+let bird = { x: 50, y: 300, w: 34, h: 24, rotation: 0, hue: 0 };
+let pipes = [];
+let score = 0;
+let started = false;
+let dead = false;
+let selecting = true;
+let frame = 0;
+
+function getLevelHiScore() {
+    const key = "birdHi_" + modes[currentModeIdx].name;
+    return parseInt(localStorage.getItem(key)) || 0;
+}
+
+function refreshHiScoreUI() {
+    hiScoreEl.innerText = `BEST: ${getLevelHiScore()}`;
+}
+
+function quitLevel() {
+    reset();
+    leaveBtn.style.display = "none";
+}
+
+function playJump() { 
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    const o = audioCtx.createOscillator(); const g = audioCtx.createGain(); 
+    o.type='triangle'; o.frequency.setValueAtTime(200, audioCtx.currentTime); 
+    o.frequency.exponentialRampToValueAtTime(600, audioCtx.currentTime+0.1); 
+    g.gain.setValueAtTime(0.1, audioCtx.currentTime); g.gain.linearRampToValueAtTime(0, audioCtx.currentTime+0.1); 
+    o.connect(g); g.connect(audioCtx.destination); o.start(); o.stop(audioCtx.currentTime+0.1); 
+}
+
+function playScore() { const o = audioCtx.createOscillator(); const g = audioCtx.createGain(); o.type='sine'; o.frequency.setValueAtTime(1200, audioCtx.currentTime); g.gain.setValueAtTime(0.1, audioCtx.currentTime); g.gain.linearRampToValueAtTime(0, audioCtx.currentTime+0.1); o.connect(g); g.connect(audioCtx.destination); o.start(); o.stop(audioCtx.currentTime+0.1); }
+function playCrash() { const o = audioCtx.createOscillator(); const g = audioCtx.createGain(); o.type='sawtooth'; o.frequency.setValueAtTime(150, audioCtx.currentTime); o.frequency.linearRampToValueAtTime(40, audioCtx.currentTime+0.4); g.gain.setValueAtTime(0.2, audioCtx.currentTime); g.gain.linearRampToValueAtTime(0, audioCtx.currentTime+0.4); o.connect(g); g.connect(audioCtx.destination); o.start(); o.stop(audioCtx.currentTime+0.4); }
+
+function reset() {
+    bird.y = 300; bird.rotation = 0; bird.hue = 0;
+    pipes = []; score = 0; scoreEl.innerText = "0";
+    dead = false; started = false; selecting = true; frame = 0;
+    refreshHiScoreUI();
+}
+
+function update() {
+    if (dead || selecting || !started) return;
+    let m = modes[currentModeIdx];
+    bird.y += m.fall; 
+    bird.rotation = Math.min(bird.rotation + 0.02, 0.3);
+    if(isOwner) bird.hue = (bird.hue + 2) % 360;
+
+    let spawnRate = (m.name === "GOD MODE") ? 80 : 150; 
+    if (frame % spawnRate === 0) {
+        let h = (m.name === "GOD MODE") ? (600/2 - m.gap/2) : (Math.random() * 250 + 75);
+        pipes.push({ x: canvas.width + 50, top: h, bot: 600 - h - m.gap, passed: false });
+    }
+
+    pipes.forEach((p, i) => {
+        p.x -= m.pipeSpeed;
+        if (!isOwner && bird.x + 25 > p.x && bird.x < p.x + 50) {
+            if (bird.y < p.top || bird.y + bird.h > 600 - p.bot) {
+                if (!dead) playCrash();
+                dead = true;
+                leaveBtn.style.display = "none";
+            }
+        }
+        if (!p.passed && p.x < bird.x) { 
+            score++; 
+            scoreEl.innerText = score; 
+            p.passed = true; 
+            playScore(); 
+            let levelHi = getLevelHiScore();
+            if(score > levelHi) {
+                localStorage.setItem("birdHi_" + m.name, score);
+                refreshHiScoreUI();
+            }
+        }
+        if (p.x < -60) pipes.splice(i, 1);
+    });
+
+    if (!isOwner && (bird.y > 600 || bird.y < 0)) { if (!dead) playCrash(); dead = true; leaveBtn.style.display = "none"; }
+    if (isOwner && bird.y > 600) bird.y = 0;
+    if (isOwner && bird.y < -40) bird.y = 590;
+    frame++;
+}
+
+function draw() {
+    let m = modes[currentModeIdx];
+    ctx.fillStyle = (isOwner) ? "#1a1a2e" : (m.name === "GOD MODE" && started) ? "#400" : "#87CEEB";
+    ctx.fillRect(0, 0, 400, 600);
+
+    if (selecting) {
+        ctx.fillStyle = "rgba(0,0,0,0.8)";
+        ctx.fillRect(40, 180, 320, 240);
+        ctx.fillStyle = "white";
+        ctx.fillRect(358, 180, 2, 2); 
+
+        ctx.fillStyle = "white";
+        ctx.textAlign = "center";
+        ctx.font = "bold 20px Arial";
+        ctx.fillText("SELECT DIFFICULTY", 200, 220);
+        ctx.font = "bold 35px Arial";
+        ctx.fillText("<", 80, 310);
+        ctx.fillText(">", 320, 310);
+        ctx.fillStyle = ["#44ff44", "#ffcc00", "#ff4444", "#ff00ff"][currentModeIdx];
+        ctx.fillText(m.name, 200, 310);
+        ctx.fillStyle = "white";
+        ctx.font = "14px Arial";
+        ctx.fillText("TAP OR SPACE TO START", 200, 385);
+    }
+
+    ctx.save();
+    ctx.translate(bird.x + bird.w/2, bird.y + bird.h/2);
+    ctx.rotate(bird.rotation);
+    ctx.fillStyle = isOwner ? `hsl(${bird.hue}, 100%, 50%)` : "#facc15";
+    if(isOwner) { ctx.shadowBlur = 20; ctx.shadowColor = "white"; }
+    ctx.fillRect(-bird.w/2, -bird.h/2, bird.w, bird.h);
+    
+    if (score >= 100) {
+        ctx.fillStyle = "#FFD700";
+        ctx.beginPath();
+        ctx.moveTo(-10, -15); ctx.lineTo(-10, -25); ctx.lineTo(-5, -20);
+        ctx.lineTo(0, -28); ctx.lineTo(5, -20); ctx.lineTo(10, -25); ctx.lineTo(10, -15);
+        ctx.closePath(); ctx.fill();
+    }
+
+    ctx.fillStyle = "black"; ctx.fillRect(10, -8, 4, 4); 
+    ctx.fillStyle = "orange"; ctx.fillRect(14, -2, 8, 6);
+    ctx.restore();
+
+    ctx.fillStyle = isOwner ? "#ffd700" : (m.name === "GOD MODE" ? "#333" : "#2ecc71");
+    pipes.forEach(p => {
+        ctx.fillRect(p.x, 0, 50, p.top);
+        ctx.fillRect(p.x, 600 - p.bot, 50, p.bot);
+    });
+
+    if (dead) {
+        ctx.fillStyle = "rgba(0,0,0,0.7)";
+        ctx.fillRect(0,0,400,600);
+        ctx.fillStyle = "white";
+        ctx.font = "bold 25px Arial";
+        ctx.textAlign = "center";
+        ctx.fillText("GAME OVER", 200, 300);
+    }
+}
+
+function loop() { update(); draw(); requestAnimationFrame(loop); }
+
+function handleInput(e) {
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    const rect = canvas.getBoundingClientRect();
+    const clientX = e.clientX || (e.touches && e.touches.clientX);
+    const clientY = e.clientY || (e.touches && e.touches.clientY);
+    const clickX = (clientX - rect.left) * (canvas.width / rect.width);
+    const clickY = (clientY - rect.top) * (canvas.height / rect.height);
+
+    if (selecting && clickX > 345 && clickX < 375 && clickY > 170 && clickY < 195) {
+        isOwner = !isOwner; playScore(); return; 
+    }
+
+    if (dead) { reset(); } 
+    else if (selecting) {
+        if (clickX < 120) { currentModeIdx = (currentModeIdx - 1 + 4) % 4; playJump(); refreshHiScoreUI(); } 
+        else if (clickX > 280) { currentModeIdx = (currentModeIdx + 1) % 4; playJump(); refreshHiScoreUI(); } 
+        else { selecting = false; started = true; playJump(); leaveBtn.style.display = "block"; }
+    } else {
+        started = true; bird.y -= 45; bird.rotation = -0.4; playJump();
+    }
+}
+
+canvas.addEventListener("touchstart", (e) => { e.preventDefault(); handleInput(e); }, {passive: false});
+canvas.addEventListener("mousedown", (e) => { handleInput(e); });
+
+window.addEventListener("keydown", (e) => {
+    if (e.code === "Space") {
+        if (selecting) { selecting = false; started = true; playJump(); leaveBtn.style.display = "block"; }
+        else { started = true; bird.y -= 45; bird.rotation = -0.4; playJump(); }
+    }
+    if (e.code === "Escape") quitLevel();
+});
+
+refreshHiScoreUI();
+loop();
+</script>
+</body>
+</html>
